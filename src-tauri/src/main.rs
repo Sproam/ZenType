@@ -17,6 +17,15 @@ struct Record {
     created_at: String,
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+struct Note {
+    id: i32,
+    title: String,
+    content: String,
+    created_at: String,
+    updated_at: String,
+}
+
 #[derive(Serialize, Debug, Default)]
 struct Summary {
     max_wpm: f32,
@@ -37,6 +46,16 @@ fn init_db(path: &PathBuf) -> Result<()> {
             accuracy REAL NOT NULL,
             duration INTEGER NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )",
+        [],
+    )?;
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS notes (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )",
         [],
     )?;
@@ -90,6 +109,94 @@ fn get_statistics(state: State<AppState>) -> Result<Summary, StringStringError> 
     Ok(summary)
 }
 
+#[tauri::command]
+fn list_notes(state: State<AppState>) -> Result<Vec<Note>, StringStringError> {
+    let conn = Connection::open(&state.db_path).map_err(|e| StringStringError(e.to_string()))?;
+    let mut stmt = conn
+        .prepare("SELECT id, title, content, created_at, updated_at FROM notes ORDER BY updated_at DESC")
+        .map_err(|e| StringStringError(e.to_string()))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Note {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                content: row.get(2)?,
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        })
+        .map_err(|e| StringStringError(e.to_string()))?;
+
+    let mut notes = Vec::new();
+    for note in rows {
+        notes.push(note.map_err(|e| StringStringError(e.to_string()))?);
+    }
+
+    Ok(notes)
+}
+
+#[tauri::command]
+fn save_note(
+    state: State<AppState>,
+    id: Option<i32>,
+    title: String,
+    content: String,
+) -> Result<Note, StringStringError> {
+    let conn = Connection::open(&state.db_path).map_err(|e| StringStringError(e.to_string()))?;
+
+    if let Some(note_id) = id {
+        conn.execute(
+            "UPDATE notes SET title = ?1, content = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
+            params![title, content, note_id],
+        )
+        .map_err(|e| StringStringError(e.to_string()))?;
+
+        let note = conn
+            .query_row(
+                "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ?1",
+                params![note_id],
+                |row| {
+                    Ok(Note {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        content: row.get(2)?,
+                        created_at: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|e| StringStringError(e.to_string()))?;
+
+        Ok(note)
+    } else {
+        conn.execute(
+            "INSERT INTO notes (title, content) VALUES (?1, ?2)",
+            params![title, content],
+        )
+        .map_err(|e| StringStringError(e.to_string()))?;
+
+        let note_id = conn.last_insert_rowid() as i32;
+        let note = conn
+            .query_row(
+                "SELECT id, title, content, created_at, updated_at FROM notes WHERE id = ?1",
+                params![note_id],
+                |row| {
+                    Ok(Note {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        content: row.get(2)?,
+                        created_at: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|e| StringStringError(e.to_string()))?;
+
+        Ok(note)
+    }
+}
+
 #[derive(Serialize)]
 struct StringStringError(String);
 
@@ -111,7 +218,13 @@ fn main() {
             Ok(())
         })
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![get_word_list, save_record, get_statistics])
+        .invoke_handler(tauri::generate_handler![
+            get_word_list,
+            save_record,
+            get_statistics,
+            list_notes,
+            save_note
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

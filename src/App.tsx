@@ -4,12 +4,20 @@ import Layout from './components/Layout';
 import TypingArea from './components/TypingArea';
 import StatsBar from './components/StatsBar';
 import ResultModal from './components/ResultModal';
+import NotesModal, { NoteItem } from './components/NotesModal';
 import { useTyping } from './hooks/useTyping';
 
 function App() {
   const [loading, setLoading] = useState(true);
   const [customText, setCustomText] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [activeNoteId, setActiveNoteId] = useState<number | null>(null);
+  const [pendingTitle, setPendingTitle] = useState('');
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteContent, setNoteContent] = useState('');
 
   const normalizeText = useCallback((text: string) => {
     return text.replace(/[’‘]/g, "'").replace(/\u00a0/g, ' ');
@@ -54,6 +62,19 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      const isNotesToggle = event.ctrlKey && event.key.toLowerCase() === 'n';
+      if (isNotesToggle) {
+        event.preventDefault();
+        if (notesOpen) {
+          handleNotesClose();
+        } else {
+          openNotes();
+        }
+        return;
+      }
+
+      if (notesOpen) return;
+
       if (event.key === 'Tab') {
         event.preventDefault();
         if (customText) {
@@ -66,7 +87,7 @@ function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [customText, fetchWords, resetWithText]);
+  }, [customText, fetchWords, notesOpen, resetWithText]);
 
   useEffect(() => {
     if (isFinished) {
@@ -99,6 +120,75 @@ function App() {
     };
     reader.readAsText(file);
     event.target.value = '';
+  };
+
+  const loadNotes = useCallback(async () => {
+    setNotesLoading(true);
+    try {
+      const data = await invoke<NoteItem[]>('list_notes');
+      setNotes(data);
+    } catch (error) {
+      console.error('Failed to load notes:', error);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, []);
+
+  const openNotes = useCallback(async () => {
+    setNotesOpen(true);
+    await loadNotes();
+  }, [loadNotes]);
+
+  const handleNotesClose = useCallback(() => {
+    if (activeNoteId !== null) {
+      handleSaveNote();
+    }
+    setNotesOpen(false);
+  }, [activeNoteId]);
+
+  const handleSelectNote = (noteId: number) => {
+    const note = notes.find((item) => item.id === noteId);
+    if (!note) return;
+    setActiveNoteId(note.id);
+    setNoteTitle(note.title);
+    setNoteContent(note.content);
+    setPendingTitle('');
+  };
+
+  const handleStartNewNote = () => {
+    setActiveNoteId(null);
+    setNoteTitle('');
+    setNoteContent('');
+    setPendingTitle('');
+  };
+
+  const handleCreateFromTitle = async () => {
+    const title = pendingTitle.trim();
+    if (!title) return;
+    try {
+      const note = await invoke<NoteItem>('save_note', { id: null, title, content: '' });
+      setActiveNoteId(note.id);
+      setNoteTitle(note.title);
+      setNoteContent(note.content);
+      setPendingTitle('');
+      await loadNotes();
+    } catch (error) {
+      console.error('Failed to create note:', error);
+    }
+  };
+
+  const handleSaveNote = async () => {
+    if (activeNoteId === null) return;
+    try {
+      await invoke<NoteItem>('save_note', {
+        id: activeNoteId,
+        title: noteTitle.trim() || 'Untitled',
+        content: noteContent,
+      });
+      await loadNotes();
+    } catch (error) {
+      console.error('Failed to save note:', error);
+    }
   };
 
   return (
@@ -155,6 +245,24 @@ function App() {
         wpm={wpm} 
         accuracy={accuracy}
         onRestart={fetchWords}
+      />
+
+      <NotesModal
+        isOpen={notesOpen}
+        notes={notes}
+        activeId={activeNoteId}
+        pendingTitle={pendingTitle}
+        noteTitle={noteTitle}
+        noteContent={noteContent}
+        isLoading={notesLoading}
+        onPendingTitleChange={setPendingTitle}
+        onCreateFromTitle={handleCreateFromTitle}
+        onSelectNote={handleSelectNote}
+        onStartNew={handleStartNewNote}
+        onTitleChange={setNoteTitle}
+        onContentChange={setNoteContent}
+        onSave={handleSaveNote}
+        onClose={handleNotesClose}
       />
     </Layout>
   );
